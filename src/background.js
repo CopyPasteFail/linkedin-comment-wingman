@@ -366,21 +366,46 @@ async function clearActiveTask() {
   await chrome.storage.session.remove('activeTask');
 }
 
+function buildCommentReplyContent(request) {
+  const parts = [];
+  const postText = (request.postText || "").trim();
+  const priorComments = Array.isArray(request.priorComments) ? request.priorComments.filter((text) => (text || "").trim().length > 0) : [];
+  const commentText = (request.commentText || "").trim();
+
+  if (postText) {
+    parts.push("ORIGINAL POST (background context only — do NOT reply to the post itself):\n" + postText);
+  }
+  if (priorComments.length > 0) {
+    const threadBlock = priorComments
+      .map((text, index) => `[${index + 1}] ${text.trim()}`)
+      .join("\n\n---\n\n");
+    parts.push("THREAD SO FAR (oldest first — tone and references may be relevant):\n" + threadBlock);
+  }
+  parts.push("THE SPECIFIC COMMENT YOU ARE REPLYING TO:\n" + commentText);
+  return parts.join("\n\n");
+}
+
+const COMMENT_REPLY_MODE_BLOCK = `\n# Reply mode\n\nYou are generating a reply to a SPECIFIC COMMENT inside a thread, NOT a new top-level comment on the post.\nYour reply should acknowledge or extend the specific comment you are replying to.\nThe post is background context. Prior thread comments (if any) inform tone and shared references.\nDo not summarize the post. Engage with the comment directly.\n\n`;
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'generate_comments') {
-    console.log("Wingman BG: Received generate_comments request");
-    
+    console.log("Wingman BG: Received generate_comments request", { replyMode: request.replyMode || "post" });
+
     const specialInstructions = (request.specialInstructions || "").trim();
     const specialInstructionsBlock = specialInstructions
       ? `\n# Global preference for this generation\n\nApply the following to every option\nThis overrides: Style variation rule, Humor rule, Builder / operator credibility, Specificity rule\nDo not break formatting rules, writing rules, and output format\nDo not change the output language unless specifically stated\n\n## Preference\n${specialInstructions}\n\n`
       : "";
-    // Inject the special instructions block before the "---" separator so the model
-    // treats it as a system-level instruction rather than trailing data.
+
+    const isCommentReply = request.replyMode === "comment";
+    const commentReplyBlock = isCommentReply ? COMMENT_REPLY_MODE_BLOCK : "";
+
     const promptWithInstructions = PROMPT_INSTRUCTIONS.replace(
       "\n---\nHERE IS THE LINKEDIN POST:\n",
-      `\n${specialInstructionsBlock}---\nHERE IS THE LINKEDIN POST:\n`
+      `\n${commentReplyBlock}${specialInstructionsBlock}---\n${isCommentReply ? "HERE IS THE COMMENT THREAD CONTEXT:" : "HERE IS THE LINKEDIN POST:"}\n`
     );
-    const fullPrompt = promptWithInstructions + "\n" + request.postText;
+
+    const content = isCommentReply ? buildCommentReplyContent(request) : request.postText;
+    const fullPrompt = promptWithInstructions + "\n" + content;
 
     chrome.windows.create(getChatGptPopupOptions(), async (createdWindow) => {
       if (chrome.runtime.lastError) {

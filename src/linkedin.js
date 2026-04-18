@@ -6,7 +6,11 @@
     globalThis.WingmanLinkedInContentScriptLoaded = true;
 
     let postIdCounter = 0;
+    let commentIdCounter = 0;
     const processedButtons = new WeakSet();
+    const processedComments = new WeakSet();
+    const ENABLE_COMMENT_WINGMAN = true;
+    const COMMENT_EXPAND_TIMEOUT_MS = 2000;
     const runtimeGuards = globalThis.WingmanRuntimeGuards || {
         createRuntimeUnavailableError: () => new Error("Wingman extension runtime is unavailable."),
         isRuntimeAvailable: (runtime) => Boolean(runtime?.id && typeof runtime?.sendMessage === "function"),
@@ -32,6 +36,7 @@
     const wingmanResults = globalThis.WingmanLinkedInResults || {};
     const wingmanInjection = globalThis.WingmanLinkedInInjection || {};
     const wingmanPostContext = globalThis.WingmanLinkedInPostContext || {};
+    const wingmanCommentContext = globalThis.WingmanLinkedInCommentContext || {};
     const getCompanionLayout = wingmanUi.getCompanionLayout || (() => ({ mode: "inline" }));
     const getNextActivePostId = wingmanUi.getNextActivePostId || ((currentPostId, clickedPostId) => (
         currentPostId === clickedPostId ? null : clickedPostId
@@ -1065,6 +1070,246 @@
     setActiveResultsContainer(resultsContainer);
     }
 
+    function findOwnCommentSocialBar(commentEntity) {
+    if (!commentEntity?.querySelectorAll) return null;
+    const candidates = commentEntity.querySelectorAll(".comment-social-activity, .comments-comment-social-bar, .comments-comment-social-bar--cr");
+    for (const candidate of candidates) {
+        let ancestor = candidate.parentElement;
+        while (ancestor && ancestor !== commentEntity) {
+            if (ancestor.classList?.contains("comments-comment-entity")) break;
+            ancestor = ancestor.parentElement;
+        }
+        if (ancestor === commentEntity) return candidate;
+    }
+    return null;
+    }
+
+    function buildCommentWingmanUi(commentEntity, commentId) {
+    const split = document.createElement("span");
+    split.className = "wingman-split wingman-split-comment";
+    split.dataset.commentId = commentId;
+    split.dataset.mode = "icon-only";
+
+    const wingmanBtn = document.createElement("button");
+    wingmanBtn.className = "wingman-btn wingman-btn-comment";
+    wingmanBtn.dataset.commentId = commentId;
+    wingmanBtn.dataset.mode = "icon-only";
+    wingmanBtn.setAttribute("aria-label", "Wingman reply");
+    wingmanBtn.setAttribute("title", "Wingman — generate a reply to this comment");
+    wingmanBtn.innerHTML = buildLogoIconHtml();
+    wingmanBtn.style.cssText = "display: inline-flex !important; visibility: visible !important; opacity: 1 !important;";
+    wingmanBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        handleCommentWingmanClick(wingmanBtn, commentEntity);
+    });
+
+    const expandBtn = document.createElement("button");
+    expandBtn.className = "wingman-btn-expand wingman-btn-expand-comment";
+    expandBtn.type = "button";
+    expandBtn.title = "Add special instructions";
+    expandBtn.setAttribute("aria-label", "Add special instructions");
+    expandBtn.textContent = "✎";
+    expandBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        expandInstructions(split);
+    });
+
+    const instructions = document.createElement("span");
+    instructions.className = "wingman-instructions";
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "wingman-instructions-input";
+    input.placeholder = "e.g. keep it short and curious";
+    input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            collapseInstructions(split);
+            handleCommentWingmanClick(wingmanBtn, commentEntity, input.value);
+        } else if (event.key === "Escape") {
+            event.preventDefault();
+            collapseInstructions(split);
+        }
+    });
+
+    const goBtn = document.createElement("button");
+    goBtn.className = "wingman-instructions-go";
+    goBtn.type = "button";
+    goBtn.innerHTML = `${buildLogoIconHtml()} Go`;
+    goBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        collapseInstructions(split);
+        handleCommentWingmanClick(wingmanBtn, commentEntity, input.value);
+    });
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.className = "wingman-instructions-cancel";
+    cancelBtn.type = "button";
+    cancelBtn.title = "Cancel";
+    cancelBtn.setAttribute("aria-label", "Cancel special instructions");
+    cancelBtn.textContent = "×";
+    cancelBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        collapseInstructions(split);
+    });
+
+    instructions.appendChild(input);
+    instructions.appendChild(goBtn);
+    instructions.appendChild(cancelBtn);
+
+    split.appendChild(wingmanBtn);
+    split.appendChild(expandBtn);
+    split._wingmanInstructions = instructions;
+
+    return { split, instructions };
+    }
+
+    function injectCommentWingmanButtons() {
+    if (!ENABLE_COMMENT_WINGMAN) return;
+    const entitySelector = wingmanCommentContext.COMMENT_ENTITY_SELECTOR;
+    if (!entitySelector) return;
+
+    const commentEntities = Array.from(document.querySelectorAll(entitySelector));
+    commentEntities.forEach((commentEntity) => {
+        if (processedComments.has(commentEntity)) return;
+
+        const socialBar = findOwnCommentSocialBar(commentEntity);
+        if (!socialBar) return;
+        if (socialBar.querySelector(".wingman-btn-comment")) {
+            processedComments.add(commentEntity);
+            return;
+        }
+
+        if (!commentEntity.id) {
+            commentEntity.id = "wingman-comment-" + (++commentIdCounter);
+        }
+
+        const { split, instructions } = buildCommentWingmanUi(commentEntity, commentEntity.id);
+        try {
+            socialBar.appendChild(split);
+            if (window.getComputedStyle(socialBar).position === "static") {
+                socialBar.style.position = "relative";
+            }
+            socialBar.appendChild(instructions);
+            processedComments.add(commentEntity);
+        } catch (error) {
+            console.error("Wingman: Error appending comment button:", error);
+        }
+    });
+    }
+
+    function resetCommentWingmanButton(btn) {
+    if (!btn) return;
+    btn.classList.remove("loading");
+    btn.innerHTML = buildLogoIconHtml();
+    }
+
+    async function handleCommentWingmanClick(btn, commentEntity, specialInstructions) {
+    if (typeof wingmanCommentContext.extractCommentContext !== "function") {
+        alert("Wingman comment support is unavailable. Please refresh the tab.");
+        return;
+    }
+
+    if (shouldBlockGenerationForRuntime(chrome?.runtime)) {
+        handleRuntimeMessagingFailure(
+            runtimeGuards.createRuntimeUnavailableError(),
+            "open ChatGPT"
+        );
+        return;
+    }
+
+    btn.classList.add("loading");
+    btn.innerHTML = buildGlyphIconHtml(wingmanUiSymbols.WINGMAN_LOADING_SYMBOL);
+
+    let context;
+    try {
+        context = await wingmanCommentContext.extractCommentContext(commentEntity, {
+            extractPostText,
+            expandTimeoutMs: COMMENT_EXPAND_TIMEOUT_MS
+        });
+    } catch (error) {
+        console.error("Wingman: error extracting comment context:", error);
+        resetCommentWingmanButton(btn);
+        alert(`Wingman: couldn't read the comment context: ${error?.message || "unknown error"}`);
+        return;
+    }
+
+    if (context.expand?.timedOut && context.expand?.remainingExpandButtons > 0) {
+        const proceed = confirm(
+            `Wingman couldn't load all prior replies in this thread within ${COMMENT_EXPAND_TIMEOUT_MS / 1000}s.\n\n` +
+            `${context.expand.remainingExpandButtons} "See previous replies" control(s) remain collapsed.\n\n` +
+            `Generate anyway with the replies currently loaded?`
+        );
+        if (!proceed) {
+            resetCommentWingmanButton(btn);
+            return;
+        }
+    }
+
+    if (!context.commentText?.trim()) {
+        resetCommentWingmanButton(btn);
+        alert("Wingman: couldn't extract text from this comment.");
+        return;
+    }
+
+    const cleanInstructions = (specialInstructions || "").trim();
+
+    console.log("Wingman: Starting comment-reply generation", {
+        commentId: commentEntity.id,
+        hasPost: Boolean(context.postText),
+        priorCount: context.priorComments?.length || 0,
+        isThreadReply: context.isThreadReply,
+        hasSpecialInstructions: Boolean(cleanInstructions)
+    });
+
+    clearActiveResults();
+    const socialBar = findOwnCommentSocialBar(commentEntity) || commentEntity;
+    setActivePost(commentEntity, socialBar, btn);
+
+    let generationStarted = false;
+    const sendResult = runtimeGuards.safeSendRuntimeMessage(chrome.runtime, {
+        action: "generate_comments",
+        replyMode: "comment",
+        postText: context.postText || "",
+        commentText: context.commentText,
+        priorComments: context.priorComments || [],
+        specialInstructions: cleanInstructions,
+        targetNodeId: commentEntity.id
+    }, (response) => {
+        if (chrome.runtime.lastError) {
+            handleRuntimeMessagingFailure(new Error(chrome.runtime.lastError.message), "open ChatGPT");
+            return;
+        }
+        if (!response || response.status !== "started") {
+            const errorMessage = response?.error || "ChatGPT popup did not start correctly.";
+            console.error("Wingman: generate_comments (comment) returned an error:", errorMessage);
+            clearActiveResults();
+            alert(`Wingman couldn't start comment generation: ${errorMessage}`);
+            return;
+        }
+        generationStarted = true;
+    });
+
+    if (!sendResult.ok) {
+        handleRuntimeMessagingFailure(sendResult.error, "open ChatGPT");
+        return;
+    }
+
+    startPolling();
+
+    window.setTimeout(() => {
+        if (!generationStarted && activeWingmanState.postId === commentEntity.id) {
+            console.error("Wingman: Timed out waiting for background start acknowledgement (comment).");
+            clearActiveResults();
+            alert("Wingman couldn't confirm that the ChatGPT popup started. Please try again.");
+        }
+    }, 4000);
+    }
+
     if (typeof chrome !== "undefined" && chrome.runtime?.onMessage && typeof document !== "undefined") {
         chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
             if (request.action === "show_results") {
@@ -1078,6 +1323,7 @@
         const observer = new MutationObserver(() => {
             try {
                 injectWingmanButtons();
+                injectCommentWingmanButtons();
             } catch (error) {
                 console.error("Wingman: error injecting buttons", error);
             }
@@ -1086,6 +1332,7 @@
         setTimeout(() => {
             observer.observe(document.body, { childList: true, subtree: true });
             injectWingmanButtons();
+            injectCommentWingmanButtons();
         }, 2000);
     }
 
