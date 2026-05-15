@@ -147,7 +147,7 @@
     return Math.max(0, postRect.bottom - nodeRect.bottom);
     }
 
-    const COMMENT_SUBTREE_SELECTOR_LOCAL = ".comments-comments-list,.comments-comment-entity,.comments-comment-list__container,.comment-social-activity,.comments-thread-entity,.comments-thread-item,.feed-shared-update-v2__comments-container";
+    const COMMENT_SUBTREE_SELECTOR_LOCAL = ".comments-comments-list,.comments-comment-entity,.comments-comment-list__container,.comment-social-activity,.comments-thread-entity,.comments-thread-item,.feed-shared-update-v2__comments-container,.comment-item,[data-urn*=\"comment\"],[data-id*=\"comment\"],[class*=\"comments-comment\"],[class*=\"comments-thread\"],[componentkey^=\"replaceableComment_urn:li:comment:\"],[componentkey*=\"commentsSection\"]";
 
     function isCandidateInsideCommentSubtree(candidate) {
         return Boolean(candidate?.closest?.(COMMENT_SUBTREE_SELECTOR_LOCAL));
@@ -581,7 +581,92 @@
     });
     }
 
+    function logEmptyExtractionDiagnostics(postContainer) {
+    try {
+        const contentSelectors = [
+            ".update-components-text",
+            ".feed-shared-update-v2__description",
+            ".feed-shared-inline-show-more-text",
+            ".update-components-text--core",
+            ".feed-shared-annotated-text",
+            ".feed-shared-article__description",
+            '[data-test-id="main-feed-activity-card__commentary"]'
+        ];
+        const selectorHits = contentSelectors.map((selector) => {
+            const matches = Array.from(postContainer?.querySelectorAll?.(selector) || []);
+            return {
+                selector,
+                count: matches.length,
+                sampleLengths: matches.slice(0, 3).map((el) => (el.textContent || "").trim().length),
+                samplePreview: matches.slice(0, 3).map((el) => (el.textContent || "").trim().slice(0, 120))
+            };
+        });
+
+        // Broad scan: any descendant with substantial direct text, to hint at the real body class.
+        // Skip author-card subtrees (profile/company links) so they don't crowd out the real body.
+        const AUTHOR_ANCHOR_SELECTOR = 'a[href*="/in/"], a[href*="/company/"], a[data-test-app-aware-link]';
+        const broadHits = [];
+        const seenPrefixes = new Set();
+        const all = postContainer?.querySelectorAll?.("*") || [];
+        for (const el of all) {
+            if (broadHits.length >= 25) break;
+            if (el.closest(COMMENT_SUBTREE_SELECTOR_LOCAL)) continue;
+            if (el.closest("button, footer")) continue;
+            // Skip author-card interior (links to profile/company dominate the top of the card).
+            if (el.closest(AUTHOR_ANCHOR_SELECTOR)) continue;
+            const text = (el.textContent || "").trim();
+            if (text.length < 40) continue;
+            // Dedupe by text prefix — class names are obfuscated and change per-render,
+            // so parent+child produce near-identical entries that waste the cap.
+            const prefix = text.slice(0, 80);
+            if (seenPrefixes.has(prefix)) continue;
+            seenPrefixes.add(prefix);
+            // Annotate whether this element CONTAINS an author anchor (i.e. is a wrapper
+            // whose text is dominated by the author card) so we can tell wrappers from body.
+            const containsAuthorAnchor = Boolean(el.querySelector?.(AUTHOR_ANCHOR_SELECTOR));
+            const dir = el.getAttribute?.("dir") || null;
+            broadHits.push({
+                tagName: el.tagName,
+                className: typeof el.className === "string" ? el.className : String(el.className || ""),
+                dir,
+                containsAuthorAnchor,
+                textLength: text.length,
+                textPreview: text.slice(0, 200)
+            });
+        }
+
+        // Also emit raw text slices beyond the first 240 chars so the actual body
+        // content (which lives somewhere in the 3000+ char remainder) becomes visible.
+        const rawText = (postContainer?.textContent || "").trim();
+        const rawTextSlices = {
+            head: rawText.slice(0, 400),
+            mid: rawText.slice(400, 1200),
+            tail: rawText.slice(Math.max(0, rawText.length - 600))
+        };
+
+        console.warn("Wingman: extraction returned empty. Post diagnostics:", {
+            postId: postContainer?.id,
+            tagName: postContainer?.tagName,
+            className: typeof postContainer?.className === "string" ? postContainer.className : String(postContainer?.className || ""),
+            dataUrn: postContainer?.getAttribute?.("data-urn"),
+            rawTextLength: rawText.length,
+            rawTextSlices,
+            selectorHits,
+            broadHits
+        });
+    } catch (error) {
+        console.warn("Wingman: failed to emit extraction diagnostics:", error);
+    }
+    }
+
     function extractPostText(postContainer) {
+    if (!postContainer) return "";
+    if (postContainer.matches && postContainer.matches(COMMENT_SUBTREE_SELECTOR_LOCAL)) return "";
+    if (postContainer.closest && postContainer.closest(COMMENT_SUBTREE_SELECTOR_LOCAL)) return "";
+
+    // Fast path — legacy stable content classes. LinkedIn has rolled these into
+    // obfuscated per-build hashes on many posts, so this rarely hits now, but we
+    // keep it in case a post ships with the old markup.
     const contentSelectors = [
         ".update-components-text",
         ".feed-shared-update-v2__description",
@@ -593,14 +678,23 @@
     ];
 
     for (const selector of contentSelectors) {
-        const element = postContainer.querySelector(selector);
-        if (element && element.textContent.trim().length > 10) {
-            return cleanExtractedPostText(getFullElementText(element));
-        }
+        const candidates = Array.from(postContainer.querySelectorAll(selector))
+            .filter((el) => !el.closest(COMMENT_SUBTREE_SELECTOR_LOCAL))
+            .filter((el) => (el.textContent || "").trim().length > 0);
+        if (candidates.length === 0) continue;
+        const best = candidates.reduce((a, b) =>
+            (b.textContent || "").length > (a.textContent || "").length ? b : a
+        );
+        const fastText = cleanExtractedPostText(getFullElementText(best));
+        if (fastText.trim().length > 0) return fastText;
     }
 
+    // Fallback path — class-agnostic structural extraction. Strip every known
+    // chrome region (author card, engagement header, social counts, action bar,
+    // media, comments, our own UI) and return whatever text remains.
     const clone = postContainer.cloneNode(true);
     const noiseSelectors = [
+        // Legacy stable social/count containers (harmless if they don't match).
         ".feed-shared-update-v2__social-row",
         ".feed-shared-social-action-bar",
         ".update-v2-social-activity",
@@ -614,24 +708,61 @@
         ".social-actions-button",
         '[data-test-id*="social-actions"]',
         '[data-test-id*="social-counts"]',
-        // video player
+        // Media players.
         "video",
         "[class*='vjs-']",
         "[class*='video-js']",
         "[class*='video-player']",
         "[class*='artdeco-video']",
         "[class*='media-player']",
+        // Our own UI.
         ".wingman-btn",
         ".wingman-results-container",
+        // Interactive chrome. `button` catches the Like/Comment/Repost/Send bar
+        // plus inline Connect/Follow buttons; `footer` catches the bottom bar.
         "button",
-        "footer"
+        "footer",
+        // Comment subtrees — legacy class names plus the new obfuscated UI
+        // (matches COMMENT_SUBTREE_SELECTOR_LOCAL above; without these the
+        // clone-fallback leaks comment bodies into the post text on new UI).
+        ".comments-comment-entity",
+        ".comments-comments-list",
+        ".comments-comment-list__container",
+        ".comments-thread-entity",
+        ".comments-thread-item",
+        ".feed-shared-update-v2__comments-container",
+        ".comment-item",
+        "[data-urn*=\"comment\"]",
+        "[data-id*=\"comment\"]",
+        "[class*=\"comments-comment\"]",
+        "[class*=\"comments-thread\"]",
+        "[componentkey^=\"replaceableComment_urn:li:comment:\"]",
+        "[componentkey*=\"commentsSection\"]"
     ];
 
     noiseSelectors.forEach((selector) => {
         clone.querySelectorAll(selector).forEach((element) => element.remove());
     });
 
-    clone.querySelectorAll('[aria-hidden="true"]').forEach((element) => element.remove());
+    // Strip author-card and engagement-header rows. LinkedIn wraps the author's
+    // avatar + name + title + "• Nth" badge inside a single profile/company
+    // anchor that contains an <img>. Reshare headers ("X likes this",
+    // "X commented on this") use the same pattern with a smaller avatar. Plain
+    // @-mentions in the body use profile links too, but without an inline img,
+    // so the img test distinguishes header anchors from body anchors.
+    clone.querySelectorAll('a[href*="/in/"], a[href*="/company/"]').forEach((anchor) => {
+        if (!anchor.querySelector("img")) return;
+        anchor.remove();
+    });
+
+    // Only strip short/decorative aria-hidden elements (icons, pseudo-labels).
+    // LinkedIn wraps substantive post body content in aria-hidden siblings for
+    // "…more" folds, i18n variants, and translation toggles — stripping those
+    // unconditionally drops the entire body on many posts.
+    clone.querySelectorAll('[aria-hidden="true"]').forEach((element) => {
+        const textLen = (element.textContent || "").trim().length;
+        if (textLen < 40) element.remove();
+    });
 
     const text = getFullElementText(clone);
     return cleanExtractedPostText(text).slice(0, 4000);
@@ -647,14 +778,31 @@
         return raw
             .replace(/…\s*(see more|more)\b/gi, "")
             .replace(/\.{3}\s*(see more|more)\b/gi, "")
+            // sr-only feed-item label that leads every post
+            .replace(/^\s*Feed post\b/i, "")
+            // reshare/engagement header residue left behind after we strip the
+            // actor anchor (e.g. "Alon Wolenitz likes this" → " likes this")
+            .replace(/\s*\b(likes?|commented on|reposted|shared|celebrates|loves|supports|finds insightful|finds curious|finds funny|celebrated|posted)\s+this\b/gi, "")
+            // author-row residue: "• 1st" / "• 2nd" / "• 3rd+" degree badges
+            .replace(/\s*•\s*(1st|2nd|3rd|[0-9]+(?:th|st|nd|rd))\b/gi, "")
+            // author-row residue: "1d", "3h", "2w" time stamps often followed by "• Connect"/"• Follow"
+            .replace(/\s*\b\d+\s*(?:s|m|h|d|w|mo|y)\s*•\s*(?:Connect|Follow|Following)\b/gi, "")
+            .replace(/\s*\b\d+\s*(?:s|m|h|d|w|mo|y)\s*•\s*(?:Edited\s*)?(?:Visible to anyone[^\n]*)?/gi, "")
+            // strip social-bar aria-label leakage (e.g. "Reaction button state: no reaction2")
+            .replace(/Reaction button state:[^\n]*/gi, "")
+            .replace(/Open reactions menu[^\n]*/gi, "")
             // strip video player UI text that leaks through DOM removal
             .replace(/Video Player is loading\..*?(Send|$)/si, "")
             .replace(/Current Time\s+[\d:]+.*?(Send|$)/si, "")
+            // strip social count phrases wherever they appear (counts row often
+            // sits after the body in the modern DOM and isn't always in a button)
+            .replace(/\s*\b[\w .'’-]+ and \d+ others? reacted\b/gi, "")
+            .replace(/\s*\b[\w .'’-]+ and \d+ others?\b/gi, "")
+            .replace(/\s*\b\d[\d,]*\s*(?:reactions?|comments?|reposts?)\b/gi, "")
             // strip trailing social counts: only match when ends with "Send" (LinkedIn share btn)
             // or when the social row was concatenated (word-digit run, e.g., "reactions2166")
             .replace(/\s*\d[\d,]*\s*(reaction|comment|repost)s?[^\n]*?Send\s*$/i, "")
             .replace(/\s*(reactions|comments|reposts)\d[\d,]*[^\n]*$/i, "")
-            .replace(/\n[^\n]*\band \d+ others? reacted[^\n]*$/i, "")
             .replace(/[ \t]+\n/g, "\n")
             .replace(/\n{3,}/g, "\n\n")
             .trim();
@@ -669,6 +817,7 @@
 
     const postText = extractPostText(postContainer);
     if (!postText.trim()) {
+        logEmptyExtractionDiagnostics(postContainer);
         alert("Wingman: Couldn't extract text from this post.");
         return;
     }
@@ -850,8 +999,53 @@
     renderResultsInContainer(postContainer, actionBar, text);
     }
 
+    function attachDragBehavior(header, container) {
+    let isDragging = false;
+    let startX = 0;
+    let startY = 0;
+    let initialLeft = 0;
+    let initialTop = 0;
+
+    const onMouseDown = (e) => {
+        if (e.target.closest(".wingman-close-btn")) return;
+        isDragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        initialLeft = parseInt(container.style.left, 10) || 0;
+        initialTop = parseInt(container.style.top, 10) || 0;
+        e.preventDefault();
+        header.style.cursor = "grabbing";
+    };
+
+    const onMouseMove = (e) => {
+        if (!isDragging) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        container.style.left = `${initialLeft + dx}px`;
+        container.style.top = `${initialTop + dy}px`;
+    };
+
+    const onMouseUp = () => {
+        if (!isDragging) return;
+        isDragging = false;
+        header.style.cursor = "";
+    };
+
+    header.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("mousemove", onMouseMove);
+    document.addEventListener("mouseup", onMouseUp);
+
+    return () => {
+        header.removeEventListener("mousedown", onMouseDown);
+        document.removeEventListener("mousemove", onMouseMove);
+        document.removeEventListener("mouseup", onMouseUp);
+    };
+    }
+
     function mountResultsContainer(resultsContainer, postContainer, actionBar) {
     let rafId = 0;
+    let floatingPositioned = false;
+    let dragCleanup = null;
 
     const applyLayout = () => {
         if (!postContainer.isConnected || !actionBar.isConnected) {
@@ -865,9 +1059,11 @@
             postRect: postContainer.getBoundingClientRect()
         });
         const isSideLayout = layout.mode === "side";
+        const isFloatingLayout = layout.mode === "floating";
 
         resultsContainer.classList.toggle("wingman-results-side", isSideLayout);
-        resultsContainer.classList.toggle("wingman-results-inline", !isSideLayout);
+        resultsContainer.classList.toggle("wingman-results-floating", isFloatingLayout);
+        resultsContainer.classList.toggle("wingman-results-inline", !isSideLayout && !isFloatingLayout);
 
         if (isSideLayout) {
             if (resultsContainer.parentElement !== document.body) {
@@ -879,6 +1075,24 @@
             resultsContainer.style.left = `${layout.left}px`;
             resultsContainer.style.width = `${layout.width}px`;
             resultsContainer.style.maxHeight = `${layout.maxHeight}px`;
+        } else if (isFloatingLayout) {
+            if (resultsContainer.parentElement !== document.body) {
+                document.body.appendChild(resultsContainer);
+            }
+
+            if (!floatingPositioned) {
+                resultsContainer.style.position = "fixed";
+                resultsContainer.style.top = `${layout.top}px`;
+                resultsContainer.style.left = `${layout.left}px`;
+                resultsContainer.style.width = `${layout.width}px`;
+                resultsContainer.style.maxHeight = `${layout.maxHeight}px`;
+                floatingPositioned = true;
+
+                const header = resultsContainer.querySelector(".wingman-header");
+                if (header && !dragCleanup) {
+                    dragCleanup = attachDragBehavior(header, resultsContainer);
+                }
+            }
         } else {
             if (resultsContainer.parentElement !== actionBar.parentElement || resultsContainer.previousElementSibling !== actionBar) {
                 actionBar.insertAdjacentElement("afterend", resultsContainer);
@@ -913,6 +1127,10 @@
         }
         window.removeEventListener("resize", requestLayout);
         document.removeEventListener("scroll", requestLayout, true);
+        if (dragCleanup) {
+            dragCleanup();
+            dragCleanup = null;
+        }
     };
     }
 
@@ -967,6 +1185,20 @@
     headerTextGroup.appendChild(title);
     headerTextGroup.appendChild(hint);
     header.appendChild(headerTextGroup);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "wingman-close-btn";
+    closeBtn.type = "button";
+    closeBtn.title = "Close";
+    closeBtn.setAttribute("aria-label", "Close generated comments");
+    closeBtn.textContent = "\u00d7";
+    closeBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        clearActiveResults();
+    });
+    header.appendChild(closeBtn);
+
     resultsContainer.appendChild(header);
 
     const optionsList = document.createElement("div");
@@ -1072,14 +1304,69 @@
 
     function findOwnCommentSocialBar(commentEntity) {
     if (!commentEntity?.querySelectorAll) return null;
-    const candidates = commentEntity.querySelectorAll(".comment-social-activity, .comments-comment-social-bar, .comments-comment-social-bar--cr");
-    for (const candidate of candidates) {
-        let ancestor = candidate.parentElement;
-        while (ancestor && ancestor !== commentEntity) {
-            if (ancestor.classList?.contains("comments-comment-entity")) break;
-            ancestor = ancestor.parentElement;
+
+    const entitySelector = wingmanCommentContext.COMMENT_ENTITY_SELECTOR || ".comments-comment-entity";
+    const entityComponentKey = commentEntity.getAttribute?.("componentkey") || null;
+
+    // Two candidate entities represent the same logical comment when they are
+    // the same node OR share a componentkey (new UI wraps one comment in
+    // several nested elements with the same key).
+    const sameLogicalComment = (node) => {
+        if (!node) return false;
+        if (node === commentEntity) return true;
+        if (!entityComponentKey) return false;
+        return node.getAttribute?.("componentkey") === entityComponentKey;
+    };
+
+    // The new LinkedIn UI uses obfuscated class names, so we can't rely on
+    // `.comments-comment-social-bar` etc. Find a Reply button that belongs to
+    // *this* comment (not a nested reply), then walk up to the row that holds
+    // both a reaction control and the Reply button.
+    const replyButtons = Array.from(commentEntity.querySelectorAll("button, [role='button']"))
+        .filter((control) => {
+            const text = (control.innerText || control.textContent || "").trim();
+            const aria = control.getAttribute?.("aria-label") || "";
+            if (text !== "Reply" && !/^reply$/i.test(aria) && !/^reply to/i.test(aria)) return false;
+            // Must belong to this comment (not a nested reply). The nearest
+            // comment-entity ancestor may be an inner wrapper of the same
+            // logical comment — match by identity OR componentkey.
+            const nearest = control.parentElement?.closest?.(entitySelector);
+            return sameLogicalComment(nearest);
+        });
+
+    for (const reply of replyButtons) {
+        let row = reply.parentElement;
+        for (let depth = 0; row && !sameLogicalComment(row) && depth < 6; depth++) {
+            const hasReaction = Boolean(
+                row.querySelector?.("[aria-label*='Reaction button state' i],[aria-label*='reactions menu' i]") ||
+                Array.from(row.querySelectorAll?.("button, [role='button']") || []).some((control) => {
+                    const text = (control.innerText || control.textContent || "").trim();
+                    return /^like$/i.test(text);
+                })
+            );
+            const hasOwnReply = row.contains(reply);
+            if (hasReaction && hasOwnReply && (row.children?.length || 0) >= 2) {
+                return row;
+            }
+            row = row.parentElement;
         }
-        if (ancestor === commentEntity) return candidate;
+    }
+
+    // Legacy fallback for older LinkedIn UIs that still expose the class hooks.
+    const orderedSelectors = [
+        ".comments-comment-social-bar--cr",
+        ".comments-comment-social-bar",
+        ".comment-social-activity"
+    ];
+    const NESTED_THREAD_SELECTOR = ".comments-replies-list, .comments-thread-entity, .comments-thread-item, .comments-comment-entity";
+
+    for (const selector of orderedSelectors) {
+        for (const candidate of commentEntity.querySelectorAll(selector)) {
+            const ancestor = candidate.parentElement?.closest?.(entitySelector);
+            if (ancestor !== commentEntity) continue;
+            if (candidate.querySelector(NESTED_THREAD_SELECTOR)) continue;
+            return candidate;
+        }
     }
     return null;
     }
@@ -1126,8 +1413,9 @@
     input.addEventListener("keydown", (event) => {
         if (event.key === "Enter") {
             event.preventDefault();
+            const value = input.value;
             collapseInstructions(split);
-            handleCommentWingmanClick(wingmanBtn, commentEntity, input.value);
+            handleCommentWingmanClick(wingmanBtn, commentEntity, value);
         } else if (event.key === "Escape") {
             event.preventDefault();
             collapseInstructions(split);
@@ -1141,8 +1429,9 @@
     goBtn.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
+        const value = input.value;
         collapseInstructions(split);
-        handleCommentWingmanClick(wingmanBtn, commentEntity, input.value);
+        handleCommentWingmanClick(wingmanBtn, commentEntity, value);
     });
 
     const cancelBtn = document.createElement("button");
@@ -1173,7 +1462,11 @@
     const entitySelector = wingmanCommentContext.COMMENT_ENTITY_SELECTOR;
     if (!entitySelector) return;
 
-    const commentEntities = Array.from(document.querySelectorAll(entitySelector));
+    // The new LinkedIn UI nests multiple wrappers that all match the entity
+    // selector for the same logical comment — keep only the outermost.
+    const isOutermost = wingmanCommentContext.isOutermostCommentEntity || (() => true);
+    const commentEntities = Array.from(document.querySelectorAll(entitySelector))
+        .filter(isOutermost);
     commentEntities.forEach((commentEntity) => {
         if (processedComments.has(commentEntity)) return;
 

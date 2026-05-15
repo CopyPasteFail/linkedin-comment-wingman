@@ -540,6 +540,104 @@ img.wingman-btn-icon.wingman-btn-logo {
     right: 16px;
 }
 
+/* Close button — always present in header */
+.wingman-close-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    color: var(--wm-text-secondary);
+    font-size: 20px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 8px;
+    transition: var(--wm-transition);
+    line-height: 1;
+}
+
+.wingman-close-btn:hover {
+    background: rgba(127, 127, 127, 0.14);
+    color: var(--wm-text);
+}
+
+/* Floating panel — detached overlay near the post, draggable */
+.wingman-results-floating {
+    margin: 0;
+    padding: 18px;
+    z-index: 2147483646;
+    box-shadow: var(--wm-shadow-md);
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--wm-bg-secondary) 96%, white 4%);
+}
+
+.wingman-results-floating .wingman-header {
+    cursor: grab;
+    user-select: none;
+    align-items: flex-start;
+}
+
+.wingman-results-floating .wingman-header-title {
+    font-size: 13px;
+    letter-spacing: 0.04em;
+}
+
+.wingman-results-floating .wingman-header-hint {
+    white-space: normal;
+    font-size: 13px;
+}
+
+.wingman-results-floating .wingman-options-list {
+    flex: 1 1 auto;
+    gap: 14px;
+    overflow-y: auto;
+    padding-right: 6px;
+    scrollbar-gutter: stable;
+}
+
+.wingman-results-floating.wingman-results-many .wingman-options-list {
+    mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 18px), transparent 100%);
+}
+
+.wingman-results-floating .wingman-options-list::-webkit-scrollbar {
+    width: 10px;
+}
+
+.wingman-results-floating .wingman-options-list::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--wm-border) 78%, var(--wm-blue) 22%);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+}
+
+.wingman-results-floating .wingman-options-list::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.wingman-results-floating .wingman-option {
+    padding: 18px 20px;
+    border-radius: 16px;
+    border-color: color-mix(in srgb, var(--wm-border) 70%, transparent 30%);
+    background:
+        linear-gradient(180deg, color-mix(in srgb, var(--wm-bg) 92%, white 8%) 0%, var(--wm-bg) 100%);
+    line-height: 1.65;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+}
+
+.wingman-results-floating .wingman-option:hover {
+    border-color: rgba(10, 102, 194, 0.28);
+    background:
+        linear-gradient(180deg, color-mix(in srgb, var(--wm-bg) 86%, var(--wm-blue-soft) 14%) 0%, var(--wm-bg) 100%);
+}
+
+.wingman-results-floating .wingman-option-copied::after {
+    top: 14px;
+    right: 16px;
+}
+
 @keyframes wm-fade-up {
     from {
         opacity: 0;

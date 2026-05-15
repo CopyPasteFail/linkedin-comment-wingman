@@ -590,6 +590,18 @@ async function automateChat(prompt) {
         extractedText = latestAssistantTurn
             ? chatGptExtraction.extractAssistantTurnText(latestAssistantTurn)
             : "";
+
+        // textContent fallback: when the popup window is backgrounded, innerText
+        // can return "" even though textContent has the full response.
+        if (!extractedText && latestAssistantTurn) {
+            const rawTextContent = (latestAssistantTurn.textContent || "").trim();
+            if (rawTextContent.length >= 30) {
+                console.warn("Wingman ChatGPT: innerText empty, using textContent fallback.", {
+                    length: rawTextContent.length
+                });
+                extractedText = rawTextContent;
+            }
+        }
     }
 
     if (!extractedText) {

@@ -31,7 +31,7 @@ test("getCompanionLayout uses the side companion layout when there is enough roo
     assert.equal(layout.maxHeight, 744);
 });
 
-test("getCompanionLayout falls back inline when the viewport is too narrow for a side panel", () => {
+test("getCompanionLayout falls back to floating when the viewport is too narrow for a side panel", () => {
     const layout = getCompanionLayout({
         viewportWidth: 1080,
         viewportHeight: 900,
@@ -41,10 +41,14 @@ test("getCompanionLayout falls back inline when the viewport is too narrow for a
         }
     });
 
-    assert.deepEqual(layout, { mode: "inline" });
+    assert.equal(layout.mode, "floating");
+    assert.equal(typeof layout.top, "number");
+    assert.equal(typeof layout.left, "number");
+    assert.equal(typeof layout.width, "number");
+    assert.equal(typeof layout.maxHeight, "number");
 });
 
-test("getCompanionLayout falls back inline when there is not enough room to the right of the post", () => {
+test("getCompanionLayout falls back to floating when there is not enough room to the right of the post", () => {
     const layout = getCompanionLayout({
         viewportWidth: 1320,
         viewportHeight: 900,
@@ -54,5 +58,9 @@ test("getCompanionLayout falls back inline when there is not enough room to the 
         }
     });
 
-    assert.deepEqual(layout, { mode: "inline" });
+    assert.equal(layout.mode, "floating");
+    assert.equal(typeof layout.top, "number");
+    assert.equal(typeof layout.left, "number");
+    assert.equal(typeof layout.width, "number");
+    assert.equal(typeof layout.maxHeight, "number");
 });

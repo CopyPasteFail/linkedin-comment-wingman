@@ -18,12 +18,38 @@ const COMMENT_SUBTREE_SELECTOR = [
     ".comment-social-activity",
     ".comments-thread-entity",
     ".comments-thread-item",
-    ".feed-shared-update-v2__comments-container"
+    ".feed-shared-update-v2__comments-container",
+    ".comment-item",
+    '[data-urn*="comment"]',
+    '[data-id*="comment"]',
+    '[class*="comments-comment"]',
+    '[class*="comments-thread"]'
 ].join(",");
 
 function isInsideCommentSubtree(node) {
     if (!node || typeof node.closest !== "function") return false;
     return Boolean(node.closest(COMMENT_SUBTREE_SELECTOR));
+}
+
+function hasCommentStructuralSignals(node) {
+    if (!node || typeof node.querySelectorAll !== "function") return false;
+    const controls = getInteractiveControls(node);
+    const hasReply = controls.some((control) => {
+        const { text, aria } = getControlMetadata(control);
+        return text === "reply" || aria === "reply" || aria.includes("reply to");
+    });
+    const socialQuartet = controls.filter((control) => {
+        const { text, aria } = getControlMetadata(control);
+        return text === "repost" || aria.includes("repost") ||
+            text === "send" || aria === "send post";
+    }).length;
+    // Comments have a Reply button but lack the full Like/Comment/Repost/Send quartet
+    return hasReply && socialQuartet < 1;
+}
+
+function looksLikeCommentMasquerading(node) {
+    if (!node) return false;
+    return hasCommentStructuralSignals(node);
 }
 
 function matchesPostSelector(node) {
@@ -133,7 +159,7 @@ function collectLikelyPostRoots(documentLike) {
         .forEach((anchor) => {
             if (isInsideCommentSubtree(anchor)) return;
             const root = findPostRootFromReactionAnchor(anchor, bodyNode);
-            if (root && !isInsideCommentSubtree(root)) {
+            if (root && !isInsideCommentSubtree(root) && !looksLikeCommentMasquerading(root)) {
                 roots.add(root);
             }
         });
@@ -142,6 +168,7 @@ function collectLikelyPostRoots(documentLike) {
         .forEach((node) => {
             if (isInsideCommentSubtree(node)) return;
             if (matchesPostSelector(node) || scoreStructuralPostRoot(node) >= 8) {
+                if (looksLikeCommentMasquerading(node)) return;
                 roots.add(node);
             }
         });
