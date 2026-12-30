@@ -100,7 +100,7 @@ function installVoyagerInterceptor(targetWindow) {
     // fetch hook
     if (typeof win.fetch === "function") {
         const originalFetch = win.fetch;
-        win.fetch = function wingmanFetchHook(input, init) {
+        win.fetch = function wingmanFetchHook(input, _init) {
             const result = originalFetch.apply(this, arguments);
             try {
                 const url = typeof input === "string"

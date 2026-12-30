@@ -20,14 +20,6 @@ function isCommentEntity(node) {
     return false;
 }
 
-function findCommentEntityAncestor(node) {
-    let current = node?.parentElement || null;
-    while (current) {
-        if (isCommentEntity(current)) return current;
-        current = current.parentElement;
-    }
-    return null;
-}
 
 function isOutermostCommentEntity(node) {
     if (!isCommentEntity(node)) return false;
